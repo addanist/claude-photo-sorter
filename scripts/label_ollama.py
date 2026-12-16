@@ -13,20 +13,25 @@ Optional environment variables:
   OLLAMA_MODEL    vision model name (default: auto-detect, prefers qwen2.5vl:7b)
   OLLAMA_WORKERS  parallel requests (default: 2)
 """
-import base64, json, os, re, sys, threading, time, urllib.error, urllib.request
+import base64, io, json, os, re, sys, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from PIL import Image
 
 sys.path.insert(0, os.path.dirname(__file__))
 from common import CAPTIONS_OUT, DATA, LABELS, PLACES_CFG, THUMBS, categories, load, save
 
 HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
-WORKERS = int(os.environ.get("OLLAMA_WORKERS", 2))
+WORKERS = int(os.environ.get("OLLAMA_WORKERS", 1))
+WITH_CAPTIONS = os.environ.get("OLLAMA_CAPTIONS", "0") == "1"
+THUMB_PX = int(os.environ.get("OLLAMA_THUMB_PX", 168))
 PREFERRED_MODELS = (
+    "qwen2.5vl:3b",
+    "gemma3:4b",
     "qwen2.5vl:7b",
     "qwen2.5vl",
     "qwen3-vl",
     "gemma3:12b",
-    "gemma3:4b",
     "llama3.2-vision",
     "minicpm-v",
     "llava",
@@ -67,20 +72,37 @@ def classify_one(rec, model, folders_by_kind, valid_by_kind):
         extra = f" This is a frame from a {rec.get('duration', 0):.0f}s video."
     elif rec.get("ext") == ".png":
         extra = " This file is a PNG (often a screenshot)."
-    prompt = (
-        f"Classify this {kind} into exactly one folder key from the list below.{extra}\n"
-        f"{folders_by_kind[kind]}\n\n"
-        "Also write a short 5-10 word description in 'caption', and any readable text in the image in 'text' (or empty string if none).\n"
-        'Reply with ONLY a JSON object like {"key": "food", "caption": "plate of momos on wooden table", "text": ""}.'
-    )
-    with open(thumb, "rb") as f:
-        img_b64 = base64.b64encode(f.read()).decode("ascii")
+    if WITH_CAPTIONS:
+        prompt = (
+            f"Classify this {kind} into one folder key from the list.{extra}\n"
+            f"{folders_by_kind[kind]}\n"
+            'Reply ONLY JSON: {"key": "food", "caption": "5-8 words", "text": "readable text or empty"}.'
+        )
+        num_predict = 96
+    else:
+        prompt = (
+            f"Pick the single best folder key for this {kind}.{extra}\n"
+            f"{folders_by_kind[kind]}\n"
+            'Reply ONLY JSON: {"key": "food"}.'
+        )
+        num_predict = 18
+
+    try:
+        with Image.open(thumb) as im:
+            im = im.convert("RGB").resize((THUMB_PX, THUMB_PX))
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=75)
+            img_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        with open(thumb, "rb") as f:
+            img_b64 = base64.b64encode(f.read()).decode("ascii")
+
     payload = json.dumps({
         "model": model,
         "stream": False,
         "format": "json",
         "keep_alive": "15m",
-        "options": {"temperature": 0, "num_predict": 110},
+        "options": {"temperature": 0, "num_predict": num_predict, "num_ctx": 1024},
         "messages": [{"role": "user", "content": prompt, "images": [img_b64]}],
     }).encode("utf-8")
     req = urllib.request.Request(
