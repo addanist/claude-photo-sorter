@@ -449,7 +449,7 @@ function advancedBox(files) {
     lab("claude", "Claude", "Uses your Claude plan. No key needed."),
     lab("jev", "Jev by TypeSafe ", S.jev_key ? `Fast image model, billed per file: about ${fmt(files * TOKENS_PER_FILE)} tokens.` : "Needs JEV_KEY=your-key in a .env file in this folder.",
       el("span", { class: "paid" }, "PAID")),
-    el("label", { class: "check-row" }, el("input", { type: "checkbox", checked: pick.use_location, onchange: e => { pick.use_location = e.target.checked; renderPanel(); } }), "Group GPS photos by location & trips (neighborhood at home, Place YYYY-MM when traveling)"),
+    el("label", { class: "check-row" }, el("input", { type: "checkbox", checked: pick.use_location, onchange: e => { pick.use_location = e.target.checked; renderPanel(); } }), "Group GPS photos by location (neighborhood at home, city when traveling)"),
     el("label", { class: "check-row" }, el("input", { type: "checkbox", checked: pick.use_faces, onchange: e => { pick.use_faces = e.target.checked; renderPanel(); } }), "Group people locally (Apple Vision face clustering)"),
     el("label", { class: "check-row" }, el("input", { type: "checkbox", checked: pick.sample, onchange: e => { pick.sample = e.target.checked; renderPanel(); } }), "Try 200 random files first"));
 }
@@ -807,13 +807,13 @@ async function openMapAndPlaces() {
   await ensureLibrary();
   let data;
   try { data = await api("/api/places"); } catch (e) { return; }
-  const cfg = data.cfg || { home_cities: ["Kathmandu"], trips: true, aliases: {}, pins: [] };
+  const cfg = data.cfg || { home_cities: ["Kathmandu"], trips: false, aliases: {}, pins: [] };
   const pts = data.points || [];
   let pins = (cfg.pins || []).map(p => ({ ...p }));
 
   const mapBox = el("div", { class: "map-wrap", id: "leafletMap" });
   const homeInput = el("input", { value: (cfg.home_cities || []).join(", "), placeholder: "Kathmandu, Lalitpur" });
-  const tripsCheck = el("input", { type: "checkbox", checked: cfg.trips !== false });
+  const tripsCheck = el("input", { type: "checkbox", checked: Boolean(cfg.trips) });
   const aliasArea = el("textarea", { rows: 3, placeholder: "Dhumbarahi = Home\nLalitpur = Patan" },
     Object.entries(cfg.aliases || {}).map(([k, v]) => `${k} = ${v}`).join("\n"));
   const pinList = el("div", { class: "pin-list" });

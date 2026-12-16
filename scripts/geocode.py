@@ -125,6 +125,8 @@ def clean_neighborhood(addr):
             continue
         if re.match(r"^(ward|wada)\s*\d+$", v, re.I):
             continue
+        if re.match(r"^.+\s*-\s*\d{1,2}$", v):  # e.g. Kathmandu-08, Kathmandu-17
+            continue
         return v
     return ""
 
@@ -179,9 +181,11 @@ def main():
 
     cfg = load(PLACES_CFG, {}) or {}
     home_cities = [c.strip().lower() for c in (cfg.get("home_cities") or []) if c and c.strip()]
-    use_trips = bool(cfg.get("trips", True))
+    use_trips = bool(cfg.get("trips", False))
+    min_place_files = max(1, int(cfg.get("min_place_files", 15)))
     aliases = {k.strip().lower(): v.strip() for k, v in (cfg.get("aliases") or {}).items() if k and v}
     pins = cfg.get("pins") or []
+    pin_names = {str(p.get("name", "")).strip() for p in pins if str(p.get("name", "")).strip()}
 
     cache = load(CACHE_PATH, {}) or {}
     cells = {}
@@ -250,6 +254,8 @@ def main():
         info = cache.get(f"{lat:.3f},{lon:.3f}") or {}
         city = info.get("city") or ""
         nb = info.get("neighborhood") or ""
+        if re.match(r"^(ward|wada)\s*\d+$", nb, re.I) or re.match(r"^.+\s*-\s*\d{1,2}$", nb):
+            nb = ""
         if city:
             r["place_city"] = city
         if nb:
@@ -296,6 +302,20 @@ def main():
                 placed_labels[str(r["id"])] = pk
                 place_counts[(folder_name, r["kind"])] += 1
 
+    # Enforce min_place_files: drop tiny stops so they fall back to normal visual categories
+    totals_by_place = Counter()
+    for (name, _kind), cnt in place_counts.items():
+        totals_by_place[name] += cnt
+    allowed_places = {name for name, cnt in totals_by_place.items() if cnt >= min_place_files or name in pin_names}
+    dropped_places = set(totals_by_place) - allowed_places
+    if dropped_places:
+        for r in inv:
+            if r.get("place") in dropped_places:
+                placed_labels.pop(str(r["id"]), None)
+                r.pop("place_key", None)
+                r.pop("trip", None)
+        place_counts = Counter({k: v for k, v in place_counts.items() if k[0] in allowed_places})
+
     save(inv_path, inv)
 
     place_cats = []
@@ -317,7 +337,7 @@ def main():
         os.remove(PLACES_LABELS)
 
     unique_places = sorted({name for name, _ in place_counts})
-    print(f"Matched {len(placed_labels)}/{len(inv)} files to {len(unique_places)} locations"
+    print(f"Matched {len(placed_labels)}/{len(inv)} files to {len(unique_places)} locations (min {min_place_files} files; {len(dropped_places)} tiny spots folded into visual categories)"
           + (f": {', '.join(unique_places[:12])}" + ("..." if len(unique_places) > 12 else "") if unique_places else ""),
           flush=True)
 

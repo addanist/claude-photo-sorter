@@ -1,6 +1,8 @@
 {
   "home_cities": [],
-  "trips": true,
+  "trips": false,
+  "min_place_files": 15,
+  "priority_categories": ["sunrise_sunset", "food", "docs", "screenshots", "pets"],
   "aliases": {},
   "pins": []
 }

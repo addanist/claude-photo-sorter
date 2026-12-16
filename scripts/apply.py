@@ -9,7 +9,7 @@ Originals are never moved, renamed or deleted. Also writes sorted.csv and duplic
 import csv, glob, os, shutil, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(__file__))
-from common import CATEGORIES, DATA, JEV_OUT, LABELS, PLACES_CATS, WORK, all_categories, load, save
+from common import CATEGORIES, DATA, JEV_OUT, LABELS, PLACES_CATS, PLACES_CFG, WORK, all_categories, load, save
 
 OVERRIDES = os.path.join(WORK, "overrides.json")
 src_dir = load(os.path.join(DATA, "source.json"), {}).get("source", "")
@@ -26,19 +26,31 @@ dupes = load(os.path.join(DATA, "dupes.json"), [])
 blurry_ids = set(load(os.path.join(DATA, "blurry.json"), []))
 overrides = load(OVERRIDES, {})
 
-claude = {}
+places_labels = load(os.path.join(LABELS, "_places.json"), {}) or {}
+priority_cats = set((load(PLACES_CFG, {}) or {}).get("priority_categories") or [])
+ai = {}
 for f in sorted(glob.glob(os.path.join(LABELS, "*.json"))):
-    claude.update({str(k): v for k, v in load(f).items()})
+    if os.path.basename(f) == "_places.json":
+        continue
+    ai.update({str(k): v for k, v in load(f).items()})
 jev = load(JEV_OUT, {})
-if not claude and not jev:
-    sys.exit("No labels yet. Label the files first (Claude: work/labels/*.json, or Jev: scripts/label_jev.py).")
+if not ai and not jev and not places_labels:
+    sys.exit("No labels yet. Label the files first (Ollama/OpenCode/Claude: work/labels/*.json, or Jev: scripts/label_jev.py).")
 
 labels, fixed, missing = {}, 0, 0
 for r in recs:
     k = str(r["id"])
     j = jev.get(k, {})
-    pick = j.get("key") if j.get("confidence", 0) >= 0.7 or k not in claude else claude.get(k)
-    pick = pick or claude.get(k)
+    ai_pick = j.get("key") if j.get("confidence", 0) >= 0.7 or k not in ai else ai.get(k)
+    ai_pick = ai_pick or ai.get(k)
+    place_pick = places_labels.get(k)
+    # Priority order: priority visual categories (e.g. sunrise_sunset, food) > GPS location > other visual categories
+    if ai_pick in priority_cats:
+        pick = ai_pick
+    elif place_pick:
+        pick = place_pick
+    else:
+        pick = ai_pick
     if pick is None:
         missing += 1
     if pick not in cats or cats[pick]["kind"] != r["kind"]:  # photos only in photo folders, videos in video folders

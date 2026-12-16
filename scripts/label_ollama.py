@@ -17,7 +17,7 @@ import base64, json, os, re, sys, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.dirname(__file__))
-from common import CAPTIONS_OUT, DATA, LABELS, THUMBS, categories, load, save
+from common import CAPTIONS_OUT, DATA, LABELS, PLACES_CFG, THUMBS, categories, load, save
 
 HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 WORKERS = int(os.environ.get("OLLAMA_WORKERS", 2))
@@ -125,6 +125,10 @@ def main():
         sys.exit("No inventory found. Run scan.py first.")
     cats = categories()
     skip_placed = "--skip-placed" in sys.argv
+    dupes = load(os.path.join(DATA, "dupes.json"), []) or []
+    dupe_ids = {d for g in dupes for d in (g.get("dupes") or [])}
+    priority_keys = set((load(PLACES_CFG, {}) or {}).get("priority_categories") or [])
+    priority_kinds = {c["kind"] for c in cats if c["key"] in priority_keys}
 
     os.makedirs(LABELS, exist_ok=True)
     out_path = os.path.join(LABELS, "ollama.json")
@@ -132,9 +136,15 @@ def main():
     captions = load(CAPTIONS_OUT, {}) or {}
 
     todo = []
+    skipped_dupes, skipped_placed_kind = 0, 0
     for r in inv:
-        if skip_placed and r.get("place_key"):
+        if r["id"] in dupe_ids:
+            skipped_dupes += 1
             continue
+        if r.get("place_key"):
+            if skip_placed or r["kind"] not in priority_kinds:
+                skipped_placed_kind += 1
+                continue
         if str(r["id"]) in existing:
             continue
         todo.append(r)
@@ -143,7 +153,7 @@ def main():
         todo = todo[:int(sys.argv[sys.argv.index("--only") + 1])]
 
     if not todo:
-        print("All files are already labelled — skipping Ollama.", flush=True)
+        print(f"All files are already labelled — skipping Ollama ({skipped_dupes} dupes, {skipped_placed_kind} placed).", flush=True)
         sys.exit(0)
 
     folders_by_kind = {}

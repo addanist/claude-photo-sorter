@@ -54,7 +54,7 @@ def state():
         "opencode_cli": bool(find_opencode()),
         "ollama_ok": ol_ok,
         "ollama_models": ol_models,
-        "places_cfg": load(PLACES_CFG, {"home_cities": ["Kathmandu"], "trips": True, "aliases": {}, "pins": []}),
+        "places_cfg": load(PLACES_CFG, {"home_cities": ["Kathmandu"], "trips": False, "aliases": {}, "pins": []}),
         "blurry_count": len(load(BLURRY_OUT, []) or []),
         "people_count": len(load(PEOPLE_OUT, []) or []),
         "captions_count": len(load(CAPTIONS_OUT, {}) or {}),
@@ -66,13 +66,22 @@ def state():
 
 
 def live_labels():
-    """Labels written so far (Claude batches + confident Jev answers), for the live animation."""
-    out = {}
+    """Labels written so far (priority AI categories > GPS places > other AI labels), for the live animation."""
+    places = load(os.path.join(LABELS, "_places.json"), {}) or {}
+    priority = set((load(PLACES_CFG, {}) or {}).get("priority_categories") or [])
+    ai = {}
     for f in sorted(glob.glob(os.path.join(LABELS, "*.json"))):
-        out.update({str(k): v for k, v in load(f, {}).items()})
+        if os.path.basename(f) == "_places.json":
+            continue
+        ai.update({str(k): v for k, v in load(f, {}).items()})
     for k, v in load(JEV_OUT, {}).items():
-        if "key" in v and (v.get("confidence", 0) >= 0.7 or k not in out):
-            out[k] = v["key"]
+        if "key" in v and (v.get("confidence", 0) >= 0.7 or k not in ai):
+            ai[k] = v["key"]
+    out = dict(ai)
+    out.update(places)
+    for k, v in ai.items():
+        if v in priority:
+            out[k] = v
     return out
 
 
@@ -175,7 +184,8 @@ def sort_all(args):
             run_phase("faces", [os.path.join(SCRIPTS, "faces.py")])
         script = {"jev": "label_jev.py", "opencode": "label_opencode.py", "ollama": "label_ollama.py"}.get(labeler, "label_claude.py")
         label_cmd = [os.path.join(SCRIPTS, script)]
-        if use_location and labeler in ("opencode", "ollama"):
+        has_priority = bool((load(PLACES_CFG, {}) or {}).get("priority_categories"))
+        if use_location and not has_priority and labeler in ("opencode", "ollama"):
             label_cmd.append("--skip-placed")
         if run_phase("label", label_cmd):
             total = len(load(os.path.join(DATA, "inventory.json"), []))
@@ -319,7 +329,7 @@ class H(SimpleHTTPRequestHandler):
                 c["photo_ids"].append(r["id"])
             pts = sorted(clusters.values(), key=lambda x: -len(x["photo_ids"]))
             return self.send_json({
-                "cfg": load(PLACES_CFG, {"home_cities": ["Kathmandu"], "trips": True, "aliases": {}, "pins": []}),
+                "cfg": load(PLACES_CFG, {"home_cities": ["Kathmandu"], "trips": False, "aliases": {}, "pins": []}),
                 "points": pts,
             })
         m = re.match(r"^/api/file/(\d+)$", u.path)
@@ -422,9 +432,12 @@ class H(SimpleHTTPRequestHandler):
                 else:
                     raise ValueError("Sort first, then the folders can be opened.")
             elif p == "/api/places":
+                prev = load(PLACES_CFG, {}) or {}
                 cfg = {
                     "home_cities": [str(x).strip() for x in (body.get("home_cities") or []) if str(x).strip()],
-                    "trips": bool(body.get("trips", True)),
+                    "trips": bool(body.get("trips", False)),
+                    "min_place_files": max(1, int(body.get("min_place_files", prev.get("min_place_files", 15)))),
+                    "priority_categories": body.get("priority_categories", prev.get("priority_categories", ["sunrise_sunset", "food", "docs", "screenshots", "pets"])),
                     "aliases": {str(k).strip(): str(v).strip() for k, v in (body.get("aliases") or {}).items() if str(k).strip() and str(v).strip()},
                     "pins": [
                         {"name": str(pin["name"]).strip(), "lat": float(pin["lat"]), "lon": float(pin["lon"]),
