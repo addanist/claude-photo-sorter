@@ -8,12 +8,38 @@ Also writes work/duplicates.jpg so you can eyeball the groups before trusting th
 import os, sys
 
 import imagehash
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
 
 sys.path.insert(0, os.path.dirname(__file__))
 from common import DATA, THUMBS, WORK, load, save
 
-recs = load(os.path.join(DATA, "inventory.json"))
+_LAPLACIAN = ImageFilter.Kernel((3, 3), (0, 1, 0, 1, -4, 1, 0, 1, 0), scale=1, offset=128)
+
+
+def _compute_quality(r):
+    p = os.path.join(THUMBS, f"{r['id']}.jpg")
+    if r.get("kind") != "photo" or not os.path.exists(p):
+        return 0.0, False
+    try:
+        with Image.open(p) as im:
+            g = im.convert("L")
+            st = ImageStat.Stat(g)
+            mean, std = st.mean[0], st.stddev[0]
+            sharp = round(ImageStat.Stat(g.filter(_LAPLACIAN)).var[0], 1)
+            if r.get("ext") == ".png":
+                return sharp, False
+            return sharp, ((mean < 22.0 and std < 14.0) or (sharp < 18.0 and std < 45.0))
+    except Exception:
+        return 0.0, False
+
+
+inv_path = os.path.join(DATA, "inventory.json")
+recs = load(inv_path)
+if any(r.get("kind") == "photo" and "sharpness" not in r for r in recs):
+    for r in recs:
+        if r.get("kind") == "photo" and "sharpness" not in r:
+            r["sharpness"], r["blurry"] = _compute_quality(r)
+    save(inv_path, recs)
 parent = {r["id"]: r["id"] for r in recs}
 
 
@@ -67,11 +93,20 @@ out = []
 for g in groups.values():
     if len(g) < 2:
         continue
-    g.sort(key=lambda r: (-r["bytes"], len(r["name"])))
+    is_exact = len({r["sha256"] for r in g}) == 1
+    if is_exact:
+        g.sort(key=lambda r: (-r["bytes"], len(r["name"])))
+    else:
+        # Best-shot picker for bursts / near-duplicates: prefer sharpest, then largest
+        g.sort(key=lambda r: (-float(r.get("sharpness") or 0.0), -r["bytes"], len(r["name"])))
     out.append({"keep": g[0]["id"], "dupes": [r["id"] for r in g[1:]],
-                "type": "exact" if len({r["sha256"] for r in g}) == 1 else "near",
+                "type": "exact" if is_exact else "near",
                 "freed": sum(r["bytes"] for r in g[1:])})
 save(os.path.join(DATA, "dupes.json"), out)
+
+dupe_ids = {d for g in out for d in g["dupes"]}
+blurry_ids = [r["id"] for r in recs if r.get("blurry") and r["id"] not in dupe_ids]
+save(os.path.join(DATA, "blurry.json"), blurry_ids)
 
 # contact sheet: one row per group, keeper first
 if out:
@@ -88,5 +123,5 @@ if out:
     sheet.save(os.path.join(WORK, "duplicates.jpg"), quality=80)
 
 n = sum(len(g["dupes"]) for g in out)
-print(f"{len(out)} duplicate groups, {n} extra copies, {sum(g['freed'] for g in out) / 1e9:.2f} GB could be freed"
+print(f"{len(out)} duplicate groups, {n} extra copies, {sum(g['freed'] for g in out) / 1e9:.2f} GB could be freed, {len(blurry_ids)} blurry/junk shots flagged"
       + ("  (preview: work/duplicates.jpg)" if out else ""))

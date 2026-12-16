@@ -9,7 +9,7 @@ Originals are never moved, renamed or deleted. Also writes sorted.csv and duplic
 import csv, glob, os, shutil, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(__file__))
-from common import CATEGORIES, DATA, JEV_OUT, LABELS, WORK, categories, load, save
+from common import CATEGORIES, DATA, JEV_OUT, LABELS, PLACES_CATS, WORK, all_categories, load, save
 
 OVERRIDES = os.path.join(WORK, "overrides.json")
 src_dir = load(os.path.join(DATA, "source.json"), {}).get("source", "")
@@ -20,8 +20,11 @@ if not dest:
 if src_dir and os.path.abspath(dest).startswith(os.path.abspath(src_dir) + os.sep):
     sys.exit("Put the sorted folders outside the photos folder, or the next scan would count them twice.")
 recs = load(os.path.join(DATA, "inventory.json"))
-cats = {c["key"]: c for c in categories()}
+all_cats_list = all_categories()
+cats = {c["key"]: c for c in all_cats_list}
 dupes = load(os.path.join(DATA, "dupes.json"), [])
+blurry_ids = set(load(os.path.join(DATA, "blurry.json"), []))
+overrides = load(OVERRIDES, {})
 
 claude = {}
 for f in sorted(glob.glob(os.path.join(LABELS, "*.json"))):
@@ -44,7 +47,7 @@ for r in recs:
         pick = fallback
     labels[k] = pick
 
-for k, v in load(OVERRIDES, {}).items():  # moves made by hand in the dashboard win
+for k, v in overrides.items():  # moves made by hand in the dashboard win
     if k in labels and v in cats:
         labels[k] = v
 
@@ -52,7 +55,7 @@ save(os.path.join(DATA, "labels.json"), labels)
 src_info = load(os.path.join(DATA, "source.json"), {})
 src_info["sorted"] = os.path.abspath(dest)
 save(os.path.join(DATA, "source.json"), src_info)
-shutil.copy(CATEGORIES, os.path.join(DATA, "categories.json"))
+save(os.path.join(DATA, "categories.json"), all_cats_list)
 
 dupe_of = {d: g for g in dupes for d in g["dupes"]}
 byid = {r["id"]: r for r in recs}
@@ -87,6 +90,8 @@ with open(os.path.join(dest, "sorted.csv"), "w", newline="") as fc, \
             k = byid[g["keep"]]
             wd.writerow([r["name"], k["name"], g["type"], r["path"], k["path"]])
             folder = os.path.join("_Review", "duplicates")
+        elif r["id"] in blurry_ids and str(r["id"]) not in overrides:
+            folder = os.path.join("_Review", "blurry")
         out_dir = os.path.join(dest, folder)
         os.makedirs(out_dir, exist_ok=True)
         target = os.path.join(out_dir, r["name"])

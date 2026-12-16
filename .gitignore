@@ -8,3 +8,4 @@ work/
 __pycache__/
 .DS_Store
 .claude/
+places.json

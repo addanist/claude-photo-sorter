@@ -40,6 +40,9 @@ const ICONS = {
   moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
   clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
   arrow: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  map: '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
 };
 const svg = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n]}</svg>`;
 const icon = n => { const s = el("span", { "data-icon": n }); s.innerHTML = svg(n); return s; };
@@ -61,8 +64,8 @@ $("theme").onclick = () => setTheme(document.documentElement.dataset.theme === "
 /* ---------- state ---------- */
 let S = {};                                 // server state
 let mode = "loading";                       // setup | running | done
-let cats = [], catBy = {}, items = [], byId = {}, dupeIds = new Set(), labels = {};
-const pick = { source: null, dest: null, peek: null, advanced: false, labeler: "claude", sample: false, typing: null };
+let cats = [], catBy = {}, items = [], byId = {}, dupeIds = new Set(), blurryIds = new Set(), labels = {}, captions = {}, people = [];
+const pick = { source: null, dest: null, peek: null, advanced: false, labeler: "ollama", use_location: true, use_faces: true, sample: false, typing: null };
 let tiles = [], run = "idle", order = [], released = 0, landed = 0, t0 = 0;
 const queue = [], flown = new Set();
 const stats = { photos: 0, videos: 0, dupes: 0, saved: 0 };
@@ -80,14 +83,28 @@ function setCats(c) {
   cats = c || [];
   catBy = Object.fromEntries(cats.map(x => [x.key, x]));
   catBy._dupes = { key: "_dupes", label: "Duplicates", emoji: "🗂️", kind: "review" };
+  catBy._blurry = { key: "_blurry", label: "Blurry & Junk", emoji: "🌫️", kind: "review" };
   $("k-ftotal").textContent = cats.length;
 }
 async function loadLibrary(withLabels) {
-  const [inv, lab, dupes, src] = await Promise.all(["inventory.json", "labels.json", "dupes.json", "source.json"].map(getJSON));
+  const [inv, lab, dupes, blurry, caps, ppl, src] = await Promise.all(
+    ["inventory.json", "labels.json", "dupes.json", "blurry.json", "captions.json", "people.json", "source.json"].map(getJSON)
+  );
   dupeIds = new Set((dupes || []).flatMap(g => g.dupes));
+  blurryIds = new Set(blurry || []);
+  captions = caps || {};
+  people = ppl || [];
   labels = withLabels && lab ? lab : {};
-  items = (inv || []).map(r => ({ ...r, cat: labels[r.id], dupe: dupeIds.has(r.id),
-    mini: `${BASE}mini/${r.id}.jpg`, src: `${BASE}thumbs/${r.id}.jpg` }));
+  items = (inv || []).map(r => ({
+    ...r,
+    cat: labels[r.id],
+    dupe: dupeIds.has(r.id),
+    blurry: blurryIds.has(r.id),
+    caption: (captions[r.id] || {}).caption || "",
+    ocr: (captions[r.id] || {}).text || "",
+    mini: `${BASE}mini/${r.id}.jpg`,
+    src: `${BASE}thumbs/${r.id}.jpg`,
+  }));
   byId = Object.fromEntries(items.map(it => [it.id, it]));
   return { inv, lab, src };
 }
@@ -115,7 +132,7 @@ function setHeader() {
 
 /* ---------- folder cards ---------- */
 function card(c) {
-  const wide = c.key === "_dupes";
+  const wide = c.key === "_dupes" || c.key === "_blurry";
   const e = el("button", { class: "card" + (wide ? " wide review" : ""), onclick: () => mode === "setup" ? null : openFolder(c) },
     el("div", { class: "ch" }, el("span", {}, c.emoji || "📁"), el("span", { class: "name" }, c.label), el("span", { class: "mx-count" }, "0")),
     el("div", { class: "grid" }, Array.from({ length: wide ? 24 : 12 }, () => el("div", { class: "slot" }))));
@@ -124,12 +141,12 @@ function card(c) {
 }
 function buildCards() {
   $("photos").replaceChildren(...cats.filter(c => c.kind === "photo").map(card));
-  $("videos").replaceChildren(...cats.filter(c => c.kind === "video").map(card), card(catBy._dupes));
+  $("videos").replaceChildren(...cats.filter(c => c.kind === "video").map(card), card(catBy._dupes), card(catBy._blurry));
   Object.assign(stats, { photos: 0, videos: 0, dupes: 0, saved: 0 });
   released = landed = 0;
   flown.clear();
 }
-const targetOf = it => it.dupe ? catBy._dupes : (catBy[it.cat] || catBy._dupes);
+const targetOf = it => it.dupe ? catBy._dupes : it.blurry ? catBy._blurry : (catBy[it.cat] || catBy._dupes);
 
 /* ---------- sphere ---------- */
 let rot = 0;
@@ -230,7 +247,7 @@ function replay() {
   document.body.classList.remove("is-done");
   buildCards(); sphereFromItems();
   run = "replay"; t0 = performance.now(); released = 0;
-  setPill("busy", "Claude is looking at every photo & video");
+  setPill("busy", `${labelerName()} is looking at every photo & video`);
 }
 
 /* ---------- KPIs and the frame loop ---------- */
@@ -293,11 +310,14 @@ function phaseEstimates(files, bytes, scan = true) {
   return {
     scan: scan ? 4 + files * 0.025 + bytes / 1e9 * 9 : 0,
     dupes: 2 + Math.pow(files / 1000, 2) * 4,
+    geocode: 3 + Math.min(25, files * 0.02),
+    faces: 2 + files * 0.008,
     label: 12 + files * 0.012 + Math.ceil(batches / 4) * 14,
     apply: 2 + files * 0.018,
   };
 }
-const NAMES = { scan: "Looking at every file", dupes: "Finding duplicates", label: "Claude is sorting your photos", apply: "Building your folders" };
+const labelerName = () => ({ ollama: "Ollama", opencode: "OpenCode", claude: "Claude", jev: "Jev" }[pick.labeler] || "Ollama");
+const NAMES = { scan: "Looking at every file", dupes: "Finding duplicates & blurry shots", geocode: "Reading photo locations & trips", faces: "Grouping people (local faces)", label: "Sorting your photos", apply: "Building your folders" };
 function overallProgress() {
   const j = S.job || {}; if (!j.phases || !j.phases.length) return 0;
   const est = runEstimates(), total = j.phases.reduce((s, p) => s + est[p], 0) || 1;
@@ -395,8 +415,8 @@ function setupCard() {
 }
 
 function advancedBox(files) {
-  const chips = kind => cats.filter(c => c.kind === kind).map(c => el("span", { class: "fchip" }, `${c.emoji || "📁"} ${c.label}`,
-    el("button", { "aria-label": `Remove ${c.label}`, onclick: () => saveCats(cats.filter(x => x !== c)) }, icon("x"))));
+  const chips = kind => cats.filter(c => c.kind === kind && !c.location).map(c => el("span", { class: "fchip" }, `${c.emoji || "📁"} ${c.label}`,
+    el("button", { "aria-label": `Remove ${c.label}`, onclick: () => saveCats(cats.filter(x => x !== c && !x.location)) }, icon("x"))));
   const adder = kind => {
     const box = el("span", { class: "fchip add" });
     box.append(el("button", { "aria-label": `Add a ${kind} folder`, onclick: () => {
@@ -424,9 +444,13 @@ function advancedBox(files) {
     el("h4", {}, "Video folders"), el("div", { class: "fchips" }, chips("video"), adder("video")),
     el("p", { class: "meta" }, "The last folder of each kind catches everything that fits nowhere else."),
     el("h4", {}, "Who looks at the photos"),
+    lab("ollama", "Ollama (Local)", S.ollama_ok ? `100% offline & unlimited on your Mac (${(S.ollama_models || [])[0] || "no model yet"}).` : "Local offline AI. Start Ollama to use."),
+    lab("opencode", "OpenCode", "Uses your local OpenCode setup. No extra key needed."),
     lab("claude", "Claude", "Uses your Claude plan. No key needed."),
     lab("jev", "Jev by TypeSafe ", S.jev_key ? `Fast image model, billed per file: about ${fmt(files * TOKENS_PER_FILE)} tokens.` : "Needs JEV_KEY=your-key in a .env file in this folder.",
       el("span", { class: "paid" }, "PAID")),
+    el("label", { class: "check-row" }, el("input", { type: "checkbox", checked: pick.use_location, onchange: e => { pick.use_location = e.target.checked; renderPanel(); } }), "Group GPS photos by location & trips (neighborhood at home, Place YYYY-MM when traveling)"),
+    el("label", { class: "check-row" }, el("input", { type: "checkbox", checked: pick.use_faces, onchange: e => { pick.use_faces = e.target.checked; renderPanel(); } }), "Group people locally (Apple Vision face clustering)"),
     el("label", { class: "check-row" }, el("input", { type: "checkbox", checked: pick.sample, onchange: e => { pick.sample = e.target.checked; renderPanel(); } }), "Try 200 random files first"));
 }
 
@@ -480,9 +504,11 @@ async function startSorting() {
     if (!S.jev_key) return toast("Add JEV_KEY=your-key to a .env file in this folder to use Jev.");
     if (!await confirmPaid(Math.min(files, pick.sample ? 200 : files))) return;
   }
-  if (pick.labeler === "claude" && S.claude_cli === false) return toast("Claude Code isn't installed on this computer. Install it, or pick Jev under Advanced.");
+  if (pick.labeler === "ollama" && S.ollama_ok === false) return toast("Ollama isn't running. Start it with `brew services start ollama`, or pick another option under Advanced.");
+  if (pick.labeler === "opencode" && S.opencode_cli === false) return toast("OpenCode isn't installed on this computer. Install it, or pick another option under Advanced.");
+  if (pick.labeler === "claude" && S.claude_cli === false) return toast("Claude Code isn't installed on this computer. Install it, or pick OpenCode/Jev under Advanced.");
   try {
-    S = await api("/api/sort", { source: pick.source, dest: pick.dest, labeler: pick.labeler, limit: pick.sample ? 200 : 0 });
+    S = await api("/api/sort", { source: pick.source, dest: pick.dest, labeler: pick.labeler, use_location: pick.use_location, use_faces: pick.use_faces, limit: pick.sample ? 200 : 0 });
   } catch (e) { return; }
   runInfo = { files: pick.sample ? Math.min(200, files) : files, bytes: pick.peek ? pick.peek.bytes * (pick.sample ? Math.min(1, 200 / Math.max(1, files)) : 1) : 0 };
   beginRunning();
@@ -516,6 +542,7 @@ async function pollRun() {
   }
   if (libraryLoaded && !dupesMarked && ["label", "apply", "done"].includes(j.phase)) {
     dupesMarked = true;
+    if (S.categories && S.categories.length) { setCats(S.categories); buildCards(); }
     const d = await getJSON("dupes.json");
     dupeIds = new Set((d || []).flatMap(g => g.dupes));
     items.forEach(it => it.dupe = dupeIds.has(it.id));
@@ -545,15 +572,21 @@ function runCard() {
   const steps = (j.phases || []).map(p => {
     const idx = j.phases.indexOf(p), cur = j.phases.indexOf(j.phase);
     const state = j.phase === "done" || idx < cur ? "ok" : p === j.phase ? (failed ? "bad" : "now") : "";
-    return el("li", { class: state }, state === "ok" ? icon("check") : el("i", {}), { scan: "Scan", dupes: "Duplicates", label: "Label", apply: "Folders" }[p]);
+    return el("li", { class: state }, state === "ok" ? icon("check") : el("i", {}), { scan: "Scan", dupes: "Duplicates", geocode: "Locations", faces: "People", label: "Label", apply: "Folders" }[p]);
   });
   const pct = j.total ? Math.round(j.done / j.total * 100) : 0;
+  const lines = (j.log || []).filter(l => l && !l.startsWith("$ "));
+  const latest = lines[lines.length - 1] || "";
+  const counter = j.total ? `${fmt(j.done)} / ${fmt(j.total)} (${pct}%)` : "";
+  const logBox = lines.length ? el("pre", { class: "log" }, lines.slice(-10).join("\n")) : null;
+  if (logBox) setTimeout(() => { logBox.scrollTop = logBox.scrollHeight; }, 0);
   return el("div", { class: "run" },
     el("div", { class: "run-h" }, el("b", {}, failed ? "Something went wrong" : NAMES[j.phase] || "Getting ready"),
-      el("span", { class: "num", id: "timer" }, "")),
+      el("span", { class: "num", id: "timer" }, counter)),
     el("div", { class: "pbar" }, el("i", { style: `width:${failed ? 100 : pct}%` })),
     el("ol", { class: "phases" }, steps),
-    failed ? el("pre", { class: "log" }, (j.log || []).slice(-8).join("\n")) : null,
+    !failed && latest ? el("div", { class: "activity-now" }, latest) : null,
+    logBox,
     failed ? el("button", { class: "mx-btn small solid", onclick: startSorting }, "Try again") : null);
 }
 function paintTimer() {
@@ -617,7 +650,7 @@ function openFolders() {
     el("div", { class: "fb-dialog", role: "dialog", "aria-label": "Edit folders" },
       el("div", { class: "fb-head" }, el("h2", {}, "Folders"), el("button", { class: "mx-icon", onclick: closeAll, "aria-label": "Close" }, icon("x"))),
       el("div", { class: "fb-rows" }, list,
-        el("p", { class: "note" }, "The rule is what Claude reads, so describe each folder the way you'd explain it to a friend.")),
+        el("p", { class: "note" }, "The rule is what the AI reads, so describe each folder the way you'd explain it to a friend.")),
       el("div", { class: "fb-foot" },
         el("button", { class: "mx-btn", onclick: add("photo") }, icon("plus"), "Photo folder"),
         el("button", { class: "mx-btn", onclick: add("video") }, icon("plus"), "Video folder"),
@@ -627,7 +660,7 @@ function openFolders() {
 }
 
 function openFolder(c) {
-  const all = items.filter(i => c.key === "_dupes" ? i.dupe : !i.dupe && i.cat === c.key);
+  const all = items.filter(i => c.key === "_dupes" ? i.dupe : c.key === "_blurry" ? (!i.dupe && i.blurry) : (!i.dupe && !i.blurry && i.cat === c.key));
   const grid = el("div", { class: "browse" });
   let shown = 0;
   const more = () => {
@@ -643,7 +676,7 @@ function openFolder(c) {
     el("div", { class: "fb-dialog wide", role: "dialog", "aria-label": c.label },
       el("div", { class: "fb-head" }, el("h2", {}, c.emoji || "📁", ` ${c.label}`, el("span", { class: "mx-count" }, fmt(all.length))),
         el("div", { class: "acts" },
-          S.sorted && !DEMO ? el("button", { class: "mx-btn small", onclick: () => api("/api/open", { folder: c.key === "_dupes" ? "_Review/duplicates" : c.label.replace(/&/g, "and").replace(/\//g, "-") }) }, icon("folder"), "Open in Finder") : null,
+          S.sorted && !DEMO ? el("button", { class: "mx-btn small", onclick: () => api("/api/open", { folder: c.key === "_dupes" ? "_Review/duplicates" : c.key === "_blurry" ? "_Review/blurry" : c.label.replace(/&/g, "and").replace(/\//g, "-") }) }, icon("folder"), "Open in Finder") : null,
           el("button", { class: "mx-icon", onclick: closeAll, "aria-label": "Close" }, icon("x")))),
       all.length ? grid : el("p", { class: "mx-empty", style: "padding:22px" }, "Nothing in this folder yet."))));
 }
@@ -722,12 +755,219 @@ async function init() {
   }
   if (params.has("auto") && mode === "done") setTimeout(replay, 1200);
 }
+/* ---------- Search (captions, OCR text, places, trips, dates, people, folders) ---------- */
+async function ensureLibrary() {
+  if (!items.length && !DEMO) await loadLibrary(true);
+}
+
+async function openSearch() {
+  await ensureLibrary();
+  const personByPhoto = {};
+  for (const p of (people || [])) {
+    for (const id of (p.photo_ids || [])) (personByPhoto[id] ||= []).push(p.name);
+  }
+  const input = el("input", { placeholder: "Search places (Pokhara, Dhumbarahi), captions, screenshot text, people, or dates (2025-11)…", autofocus: true });
+  const meta = el("div", { class: "search-meta" }, `${fmt(items.length)} files indexed`);
+  const grid = el("div", { class: "browse" });
+
+  const runSearch = () => {
+    const q = input.value.trim().toLowerCase();
+    const terms = q ? q.split(/\s+/).filter(Boolean) : [];
+    const hits = items.filter(it => {
+      if (!terms.length) return true;
+      const dt = it.taken ? new Date(it.taken * 1000).toISOString().slice(0, 10) : "";
+      const catLabel = (catBy[it.cat] || {}).label || "";
+      const hay = [it.name, it.place, it.place_city, it.place_neighborhood, it.trip, dt, catLabel, it.caption, it.ocr, ...(personByPhoto[it.id] || [])]
+        .filter(Boolean).join(" ").toLowerCase();
+      return terms.every(t => hay.includes(t));
+    });
+    meta.textContent = q ? `${fmt(hits.length)} matches for "${input.value.trim()}"` : `${fmt(items.length)} files (type to filter)`;
+    grid.replaceChildren(...hits.slice(0, 120).map((it, k) => el("button", {
+      onclick: () => lightbox(hits, k),
+      title: [it.place, it.caption || it.ocr || it.name].filter(Boolean).join(" · "),
+      "aria-label": it.name,
+    }, el("img", { src: it.src, alt: "", loading: "lazy" }),
+      it.kind === "video" ? el("span", { class: "vid" }, "▶ " + (it.duration ? Math.round(it.duration) + "s" : "video")) : null)));
+    if (!hits.length) grid.append(el("p", { class: "mx-empty", style: "padding:22px;grid-column:1/-1" }, "No matching photos or videos."));
+  };
+  input.addEventListener("input", runSearch);
+  runSearch();
+  overlay(el("div", { class: "fb-scrim", onclick: e => e.target === e.currentTarget && closeAll() },
+    el("div", { class: "fb-dialog wide", role: "dialog", "aria-label": "Search photos" },
+      el("div", { class: "fb-head" }, el("h2", {}, "Search library"), el("button", { class: "mx-icon", onclick: closeAll, "aria-label": "Close" }, icon("x"))),
+      el("div", { class: "search-bar" }, input),
+      meta,
+      grid)));
+  setTimeout(() => input.focus(), 30);
+}
+
+/* ---------- Interactive Map & Places Manager ---------- */
+async function openMapAndPlaces() {
+  if (DEMO) return toast("Map & Places is available when sorting your own photos.");
+  await ensureLibrary();
+  let data;
+  try { data = await api("/api/places"); } catch (e) { return; }
+  const cfg = data.cfg || { home_cities: ["Kathmandu"], trips: true, aliases: {}, pins: [] };
+  const pts = data.points || [];
+  let pins = (cfg.pins || []).map(p => ({ ...p }));
+
+  const mapBox = el("div", { class: "map-wrap", id: "leafletMap" });
+  const homeInput = el("input", { value: (cfg.home_cities || []).join(", "), placeholder: "Kathmandu, Lalitpur" });
+  const tripsCheck = el("input", { type: "checkbox", checked: cfg.trips !== false });
+  const aliasArea = el("textarea", { rows: 3, placeholder: "Dhumbarahi = Home\nLalitpur = Patan" },
+    Object.entries(cfg.aliases || {}).map(([k, v]) => `${k} = ${v}`).join("\n"));
+  const pinList = el("div", { class: "pin-list" });
+
+  const renderPins = () => {
+    pinList.replaceChildren(...(pins.length ? pins.map((p, idx) => el("div", { class: "pin-row" },
+      el("span", {}, `📍 ${p.name} (${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}, ${p.radius_m || 300}m)`),
+      el("button", { class: "mx-icon", onclick: () => { pins.splice(idx, 1); renderPins(); }, "aria-label": "Remove pin" }, icon("x"))))
+      : [el("small", { style: "color:var(--muted)" }, "Click anywhere on the map above to drop a custom pin (e.g. Home, Office).")]));
+  };
+  renderPins();
+
+  async function savePlaces() {
+    const aliases = {};
+    for (const line of aliasArea.value.split("\n")) {
+      const m = line.match(/^\s*([^=]+?)\s*=\s*(.+?)\s*$/);
+      if (m) aliases[m[1]] = m[2];
+    }
+    const home_cities = homeInput.value.split(",").map(s => s.trim()).filter(Boolean);
+    try {
+      S = await api("/api/places", { home_cities, trips: tripsCheck.checked, aliases, pins });
+      toast("Saved places.json. Run Sort again to apply updated places.");
+      closeAll();
+    } catch (e) {}
+  }
+
+  overlay(el("div", { class: "fb-scrim", onclick: e => e.target === e.currentTarget && closeAll() },
+    el("div", { class: "fb-dialog wide", role: "dialog", "aria-label": "Map and Places" },
+      el("div", { class: "fb-head" },
+        el("h2", {}, "📍 Map & Places", el("span", { class: "mx-count" }, `${fmt(pts.length)} spots`)),
+        el("button", { class: "mx-icon", onclick: closeAll, "aria-label": "Close" }, icon("x"))),
+      el("div", { style: "padding:14px 18px;overflow:auto;max-height:72vh" },
+        mapBox,
+        el("div", { class: "places-grid" },
+          el("div", { class: "places-card" },
+            el("h4", {}, "Home cities (uses neighborhood names)"),
+            homeInput,
+            el("label", { class: "check-row", style: "margin-top:4px" }, tripsCheck, "Auto-detect trips when traveling (Place YYYY-MM)")),
+          el("div", { class: "places-card" },
+            el("h4", {}, "Place renames (one per line: Old = New)"),
+            aliasArea)),
+        el("div", { class: "places-card" },
+          el("h4", {}, "Custom GPS pins (click the map to add)"),
+          pinList)),
+      el("div", { class: "fb-foot" },
+        el("span", { class: "spacer" }),
+        el("button", { class: "mx-btn ghost", onclick: closeAll }, "Cancel"),
+        el("button", { class: "mx-btn solid", onclick: savePlaces }, "Save places")))));
+
+  setTimeout(() => {
+    if (typeof L === "undefined") {
+      mapBox.textContent = "Map tiles require an internet connection (Leaflet did not load). You can still edit places below.";
+      return;
+    }
+    const center = pts.length ? [pts[0].lat, pts[0].lon] : [27.7172, 85.3240];
+    const map = L.map("leafletMap").setView(center, pts.length ? 11 : 7);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap" }).addTo(map);
+    const bounds = [];
+    for (const pt of pts.slice(0, 400)) {
+      bounds.push([pt.lat, pt.lon]);
+      const r = Math.min(22, 6 + Math.sqrt(pt.photo_ids.length) * 2.2);
+      const m = L.circleMarker([pt.lat, pt.lon], { radius: r, color: "#c2412f", fillColor: "#c2412f", fillOpacity: 0.55, weight: 1.5 }).addTo(map);
+      m.bindTooltip(`${pt.place} (${pt.photo_ids.length})`);
+      m.on("click", () => {
+        const list = pt.photo_ids.map(id => byId[id]).filter(Boolean);
+        if (list.length) openPhotoList(`📍 ${pt.place}`, list);
+      });
+    }
+    for (const pin of pins) {
+      L.marker([pin.lat, pin.lon]).addTo(map).bindTooltip(`Custom pin: ${pin.name}`);
+    }
+    if (bounds.length > 1) map.fitBounds(bounds, { padding: [24, 24], maxZoom: 13 });
+    map.on("click", e => {
+      const name = prompt("Name this pin (e.g. Home, Office):");
+      if (!name || !name.trim()) return;
+      pins.push({ name: name.trim(), lat: +e.latlng.lat.toFixed(6), lon: +e.latlng.lng.toFixed(6), radius_m: 300 });
+      L.marker([e.latlng.lat, e.latlng.lng]).addTo(map).bindTooltip(`Custom pin: ${name.trim()}`);
+      renderPins();
+    });
+  }, 40);
+}
+
+function openPhotoList(title, list) {
+  const grid = el("div", { class: "browse" });
+  list.slice(0, 200).forEach((it, k) => grid.append(el("button", { onclick: () => lightbox(list, k), "aria-label": it.name },
+    el("img", { src: it.src, alt: "", loading: "lazy" }),
+    it.kind === "video" ? el("span", { class: "vid" }, "▶ " + (it.duration ? Math.round(it.duration) + "s" : "video")) : null)));
+  overlay(el("div", { class: "fb-scrim", onclick: e => e.target === e.currentTarget && closeAll() },
+    el("div", { class: "fb-dialog wide", role: "dialog", "aria-label": title },
+      el("div", { class: "fb-head" }, el("h2", {}, title, el("span", { class: "mx-count" }, fmt(list.length))),
+        el("button", { class: "mx-icon", onclick: closeAll, "aria-label": "Close" }, icon("x"))),
+      list.length ? grid : el("p", { class: "mx-empty", style: "padding:22px" }, "No photos here."))));
+}
+
+/* ---------- People (Local Face Clustering) ---------- */
+async function openPeople() {
+  if (DEMO) return toast("People grouping is available when sorting your own photos.");
+  await ensureLibrary();
+  people = (await getJSON("people.json")) || [];
+  const grid = el("div", { class: "people-grid" });
+
+  const renderPeople = () => {
+    grid.replaceChildren(...(people.length ? people.map(p => el("div", { class: "person-card", onclick: () => {
+      const list = (p.photo_ids || []).map(id => byId[id]).filter(Boolean);
+      openPhotoList(`👤 ${p.name}`, list);
+    } },
+      el("img", { src: p.avatar + "?" + Date.now(), alt: p.name }),
+      el("b", {}, p.name),
+      el("small", {}, `${fmt(p.count)} photos`),
+      el("button", { class: "person-rename", onclick: async e => {
+        e.stopPropagation();
+        const next = prompt("Name this person:", p.name);
+        if (!next || !next.trim()) return;
+        try {
+          await api("/api/people/rename", { id: p.id, name: next.trim() });
+          p.name = next.trim();
+          renderPeople();
+          toast(`Renamed to ${p.name}`);
+        } catch (err) {}
+      } }, "Rename")))
+      : [el("div", { style: "grid-column:1/-1;text-align:center;padding:24px" },
+        el("p", { class: "mx-empty" }, "No people groups yet. Scan faces locally using Apple Vision."),
+        el("button", { class: "mx-btn solid", style: "margin-top:10px", onclick: async () => {
+          try {
+            await api("/api/run", { step: "faces" });
+            toast("Scanning faces in the background — reopen People in ~15 seconds.");
+            closeAll();
+          } catch (err) {}
+        } }, "Scan faces now"))]));
+  };
+  renderPeople();
+
+  overlay(el("div", { class: "fb-scrim", onclick: e => e.target === e.currentTarget && closeAll() },
+    el("div", { class: "fb-dialog wide", role: "dialog", "aria-label": "People" },
+      el("div", { class: "fb-head" },
+        el("h2", {}, "👤 People", el("span", { class: "mx-count" }, `${fmt(people.length)} groups`)),
+        el("div", { class: "acts" },
+          people.length ? el("button", { class: "mx-btn small", onclick: async () => {
+            try { await api("/api/run", { step: "faces" }); toast("Re-scanning faces in the background…"); closeAll(); } catch (err) {}
+          } }, "Rescan faces") : null,
+          el("button", { class: "mx-icon", onclick: closeAll, "aria-label": "Close" }, icon("x")))),
+      grid)));
+}
+
 $("go").onclick = sortWithClaude;
 $("btnNew").onclick = newSort;
+$("btnSearch").onclick = openSearch;
+$("btnMap").onclick = openMapAndPlaces;
+$("btnPeople").onclick = openPeople;
 $("btnFolders").onclick = openFolders;
 $("btnOpen").onclick = () => api("/api/open", {}).catch(() => {});
 addEventListener("keydown", e => {
   if (e.target.matches("input, textarea, select") || $("overlay").children.length) return;
   if (e.code === "Space" && mode === "done") { e.preventDefault(); replay(); }
+  if (e.key === "/") { e.preventDefault(); openSearch(); }
 });
 init();

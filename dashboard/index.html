@@ -8,6 +8,8 @@
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="components.css">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 </head>
 <body>
 <header class="topbar">
@@ -16,7 +18,7 @@
   <span class="spacer"></span>
   <button class="mx-icon" id="theme" aria-label="Switch to dark mode"></button>
   <button class="mx-btn" id="btnNew" hidden><i data-icon="plus"></i>New sort</button>
-  <button class="mx-btn solid" id="go"><i data-icon="play"></i><span>Sort with Claude</span></button>
+  <button class="mx-btn solid" id="go"><i data-icon="play"></i><span>Sort with Ollama</span></button>
 </header>
 
 <main class="app" id="app">
@@ -25,6 +27,9 @@
     <span class="mx-count" id="total" hidden>0</span>
     <span class="mx-sub" id="source"></span>
     <span class="spacer"></span>
+    <button class="mx-btn small" id="btnSearch"><i data-icon="search"></i>Search</button>
+    <button class="mx-btn small" id="btnMap"><i data-icon="map"></i>Map &amp; Places</button>
+    <button class="mx-btn small" id="btnPeople"><i data-icon="users"></i>People</button>
     <button class="mx-btn small" id="btnFolders"><i data-icon="pencil"></i>Edit folders</button>
     <button class="mx-btn small" id="btnOpen" hidden><i data-icon="folder"></i>Open sorted folder</button>
   </div>

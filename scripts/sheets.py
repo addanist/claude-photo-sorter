@@ -9,10 +9,13 @@ import os, random, shutil, sys
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, os.path.dirname(__file__))
-from common import DATA, THUMBS, WORK, load
+from common import DATA, THUMBS, WORK, load, save
 
 sample = "--sample" in sys.argv
+unplaced = "--unplaced" in sys.argv
 recs = load(os.path.join(DATA, "inventory.json"))
+if unplaced:
+    recs = [r for r in recs if not r.get("place_key")]
 out = os.path.join(WORK, "sample" if sample else "sheets")
 if os.path.isdir(out):
     shutil.rmtree(out)
@@ -30,6 +33,7 @@ for f in ("/System/Library/Fonts/Helvetica.ttc", "arial.ttf", "DejaVuSans.ttf"):
 font = font or ImageFont.load_default()
 
 C, N = 230, 30
+manifest = {}
 for s in range(0, len(recs), N):
     chunk = recs[s:s + N]
     im = Image.new("RGB", (6 * C, 5 * C), "white")
@@ -44,6 +48,10 @@ for s in range(0, len(recs), N):
             tag += " PNG"
         d.rectangle((x + 4, y + 4, x + 14 + 13 * len(tag), y + 32), fill="black")
         d.text((x + 8, y + 6), tag, fill="yellow", font=font)
-    im.save(os.path.join(out, f"sheet_{s // N:02d}.jpg"), quality=82)
+    fname = f"sheet_{s // N:02d}.jpg"
+    im.save(os.path.join(out, fname), quality=82)
+    manifest[fname] = [str(r["id"]) for r in chunk]
+if not sample:
+    save(os.path.join(out, "manifest.json"), manifest)
 n = len(range(0, len(recs), N))
 print(f"{n} sheets in {os.path.relpath(out)}")

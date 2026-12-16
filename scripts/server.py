@@ -10,7 +10,11 @@ import glob, hashlib, io, json, mimetypes, os, random, re, shutil, subprocess, s
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(__file__))
-from common import CATEGORIES, DATA, IMG, JEV_OUT, LABELS, ROOT, VID, WORK, load, save
+from common import (
+    BLURRY_OUT, CAPTIONS_OUT, CATEGORIES, DATA, IMG, JEV_OUT, LABELS,
+    PEOPLE_NAMES, PEOPLE_OUT, PLACES_CATS, PLACES_CFG, ROOT, VID, WORK,
+    all_categories, find_opencode, load, ollama_status, save,
+)
 
 PORT = int(os.environ.get("PORT", 8765))
 DASH = os.path.join(ROOT, "dashboard")
@@ -33,8 +37,9 @@ def state():
     inv = load(os.path.join(DATA, "inventory.json"), [])
     src = load(os.path.join(DATA, "source.json"), {})
     claude_files = glob.glob(os.path.join(LABELS, "*.json"))
+    ol_ok, ol_models = ollama_status()
     return {
-        "categories": load(CATEGORIES, []),
+        "categories": all_categories(),
         "source": src.get("source"), "limit": src.get("limit"), "sorted": src.get("sorted"),
         "files": len(inv), "bytes": sum(r["bytes"] for r in inv),
         "steps": {
@@ -46,6 +51,13 @@ def state():
         },
         "jev_key": has_jev_key(),
         "claude_cli": bool(shutil.which("claude")),
+        "opencode_cli": bool(find_opencode()),
+        "ollama_ok": ol_ok,
+        "ollama_models": ol_models,
+        "places_cfg": load(PLACES_CFG, {"home_cities": ["Kathmandu"], "trips": True, "aliases": {}, "pins": []}),
+        "blurry_count": len(load(BLURRY_OUT, []) or []),
+        "people_count": len(load(PEOPLE_OUT, []) or []),
+        "captions_count": len(load(CAPTIONS_OUT, {}) or {}),
         "overrides": len(load(OVERRIDES, {})),
         "job": {k: job[k] for k in ("step", "running", "code", "phase", "phases", "done", "total", "started", "phase_started", "timings")}
                | {"log": job["log"][-40:], "now": time.time()},
@@ -66,10 +78,11 @@ def live_labels():
 
 def clear_library():
     """A new folder (or sample size) means the old labels no longer match."""
-    for f in (os.path.join(DATA, "labels.json"), os.path.join(DATA, "dupes.json"), JEV_OUT, OVERRIDES):
+    for f in (os.path.join(DATA, "labels.json"), os.path.join(DATA, "dupes.json"),
+              JEV_OUT, OVERRIDES, PLACES_CATS, BLURRY_OUT, CAPTIONS_OUT, PEOPLE_OUT):
         if os.path.exists(f):
             os.remove(f)
-    for d in (LABELS, os.path.join(WORK, "sheets")):
+    for d in (LABELS, os.path.join(WORK, "sheets"), os.path.join(DATA, "faces")):
         shutil.rmtree(d, ignore_errors=True)
 
 
@@ -110,17 +123,30 @@ def sort_all(args):
     source = (args.get("source") or "").strip().rstrip("/")
     dest = (args.get("dest") or "").strip()
     limit = int(args.get("limit") or 0)
-    labeler = args.get("labeler") or "claude"
+    labeler = args.get("labeler") or ("ollama" if ollama_status()[0] else ("opencode" if find_opencode() else "claude"))
+    use_location = bool(args.get("use_location", True))
+    use_faces = bool(args.get("use_faces", True)) and sys.platform == "darwin"
     if not source or not os.path.isdir(os.path.expanduser(source)):
         raise ValueError("Choose the folder with your photos first.")
+    if labeler == "ollama":
+        ol_ok, ol_models = ollama_status()
+        if not ol_ok:
+            raise ValueError("Ollama is not running. Start it with `brew services start ollama`, or pick another labeler under Advanced.")
+        if not ol_models:
+            raise ValueError("No Ollama models installed yet. Run `ollama pull qwen2.5vl:7b` first.")
+    if labeler == "opencode" and not find_opencode():
+        raise ValueError("OpenCode is not installed, so it can't label the photos. Install it, or pick another labeler under Advanced.")
     if labeler == "claude" and not shutil.which("claude"):
-        raise ValueError("Claude Code is not installed, so it can't label the photos. Install it, or use Jev under Advanced.")
+        raise ValueError("Claude Code is not installed, so it can't label the photos. Install it, or use OpenCode/Jev under Advanced.")
     if labeler == "jev" and not has_jev_key():
         raise ValueError("Add JEV_KEY=your-key to a .env file in this folder to use Jev.")
     src = load(os.path.join(DATA, "source.json"), {})
     have = os.path.exists(os.path.join(DATA, "inventory.json"))
     need_scan = not have or src.get("source") != os.path.expanduser(source) or int(src.get("limit") or 0) != limit
-    phases = (["scan"] if need_scan else []) + ["dupes", "label", "apply"]
+    phases = ((["scan"] if need_scan else []) + ["dupes"]
+              + (["geocode"] if use_location else [])
+              + (["faces"] if use_faces else [])
+              + ["label", "apply"])
 
     def body():
         def fail(code):
@@ -138,8 +164,20 @@ def sort_all(args):
                 os.remove(JEV_OUT)
         os.makedirs(LABELS, exist_ok=True)
         save(marker, categories_fingerprint())
-        script = "label_jev.py" if labeler == "jev" else "label_claude.py"
-        if run_phase("label", [os.path.join(SCRIPTS, script)]):
+        if use_location:
+            if run_phase("geocode", [os.path.join(SCRIPTS, "geocode.py")]):
+                return fail(1)
+        else:
+            for f in (PLACES_CATS, os.path.join(LABELS, "_places.json")):
+                if os.path.exists(f):
+                    os.remove(f)
+        if use_faces:
+            run_phase("faces", [os.path.join(SCRIPTS, "faces.py")])
+        script = {"jev": "label_jev.py", "opencode": "label_opencode.py", "ollama": "label_ollama.py"}.get(labeler, "label_claude.py")
+        label_cmd = [os.path.join(SCRIPTS, script)]
+        if use_location and labeler in ("opencode", "ollama"):
+            label_cmd.append("--skip-placed")
+        if run_phase("label", label_cmd):
             total = len(load(os.path.join(DATA, "inventory.json"), []))
             if not total or len(live_labels()) < 0.95 * total:
                 return fail(1)
@@ -153,8 +191,10 @@ def sort_all(args):
 def run_single(step, args):
     cmds = {
         "scan": ["scan.py", args.get("source", "")] + (["--limit", str(args["limit"])] if args.get("limit") else []),
-        "dupes": ["dupes.py"], "estimate": ["label_jev.py", "--estimate"], "jev": ["label_jev.py"],
-        "claude": ["label_claude.py"], "apply": ["apply.py", args.get("dest", "")],
+        "dupes": ["dupes.py"], "geocode": ["geocode.py"], "faces": ["faces.py"],
+        "estimate": ["label_jev.py", "--estimate"], "jev": ["label_jev.py"],
+        "claude": ["label_claude.py"], "opencode": ["label_opencode.py"], "ollama": ["label_ollama.py"],
+        "apply": ["apply.py", args.get("dest", "")],
     }
     if step not in cmds:
         raise ValueError("unknown step")
@@ -263,6 +303,25 @@ class H(SimpleHTTPRequestHandler):
             return self.send_json(state())
         if u.path == "/api/labels":
             return self.send_json(live_labels())
+        if u.path == "/api/places":
+            inv = load(os.path.join(DATA, "inventory.json"), [])
+            clusters = {}
+            for r in inv:
+                g = r.get("geo")
+                if not g or len(g) != 2:
+                    continue
+                key = f"{g[0]:.3f},{g[1]:.3f}"
+                c = clusters.get(key)
+                if not c:
+                    c = {"lat": g[0], "lon": g[1], "place": r.get("place") or r.get("place_neighborhood") or r.get("place_city") or "Unknown",
+                         "photo_ids": [], "sample_id": r["id"]}
+                    clusters[key] = c
+                c["photo_ids"].append(r["id"])
+            pts = sorted(clusters.values(), key=lambda x: -len(x["photo_ids"]))
+            return self.send_json({
+                "cfg": load(PLACES_CFG, {"home_cities": ["Kathmandu"], "trips": True, "aliases": {}, "pins": []}),
+                "points": pts,
+            })
         m = re.match(r"^/api/file/(\d+)$", u.path)
         if m:
             return self.send_original(int(m.group(1)))
@@ -336,14 +395,14 @@ class H(SimpleHTTPRequestHandler):
             elif p == "/api/peek":
                 return self.send_json(peek(body.get("source", "")))
             elif p == "/api/categories":
-                cats = body["categories"]
+                cats = [c for c in body["categories"] if not c.get("location")]
                 keys = [c["key"] for c in cats]
                 if len(keys) != len(set(keys)) or not all(c.get("label") and c.get("kind") in ("photo", "video") for c in cats):
                     raise ValueError("Every folder needs a name.")
                 if not any(c["kind"] == "photo" for c in cats) or not any(c["kind"] == "video" for c in cats):
                     raise ValueError("Keep at least one photo folder and one video folder.")
                 save(CATEGORIES, cats)
-                save(os.path.join(DATA, "categories.json"), cats)
+                save(os.path.join(DATA, "categories.json"), all_categories())
             elif p == "/api/move":
                 ov = load(OVERRIDES, {})
                 ov[str(body["id"])] = body["key"]
@@ -362,6 +421,31 @@ class H(SimpleHTTPRequestHandler):
                     open_path(path if os.path.isdir(path) else src["sorted"])
                 else:
                     raise ValueError("Sort first, then the folders can be opened.")
+            elif p == "/api/places":
+                cfg = {
+                    "home_cities": [str(x).strip() for x in (body.get("home_cities") or []) if str(x).strip()],
+                    "trips": bool(body.get("trips", True)),
+                    "aliases": {str(k).strip(): str(v).strip() for k, v in (body.get("aliases") or {}).items() if str(k).strip() and str(v).strip()},
+                    "pins": [
+                        {"name": str(pin["name"]).strip(), "lat": float(pin["lat"]), "lon": float(pin["lon"]),
+                         "radius_m": int(pin.get("radius_m") or 300)}
+                        for pin in (body.get("pins") or []) if str(pin.get("name") or "").strip()
+                    ],
+                }
+                save(PLACES_CFG, cfg)
+            elif p == "/api/people/rename":
+                pid = str(body.get("id") or "").strip()
+                name = str(body.get("name") or "").strip()
+                if not pid or not name:
+                    raise ValueError("Provide person id and name.")
+                names = load(PEOPLE_NAMES, {}) or {}
+                names[pid] = name
+                save(PEOPLE_NAMES, names)
+                ppl = load(PEOPLE_OUT, []) or []
+                for person in ppl:
+                    if person.get("id") == pid:
+                        person["name"] = name
+                save(PEOPLE_OUT, ppl)
             elif p == "/api/pick":
                 return self.send_json({"path": pick_folder(body.get("prompt") or "Choose the folder with your photos")})
             else:

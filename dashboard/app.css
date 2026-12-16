@@ -195,3 +195,25 @@ input, textarea, select { font: 13px var(--font); }
   .topbar .mx-pill { display: none; }
   #btnNew { width: 34px; padding: 0; font-size: 0; gap: 0; }
 }
+
+/* ---------- Map, Places, Search, People ---------- */
+.map-wrap { height: 340px; width: 100%; border-radius: 12px; overflow: hidden; border: 1px solid var(--border); margin-bottom: 14px; background: var(--surface-2); }
+.places-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 4px 0 12px; }
+.places-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.places-card h4 { margin: 0; font-size: 13px; font-weight: 600; }
+.places-card input, .places-card textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--fg); }
+.pin-list { display: flex; flex-direction: column; gap: 6px; max-height: 120px; overflow: auto; }
+.pin-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; padding: 5px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); }
+.search-bar { display: flex; gap: 8px; padding: 12px 18px 0; }
+.search-bar input { flex: 1; font: inherit; font-size: 14px; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); color: var(--fg); }
+.search-meta { padding: 6px 18px 0; font-size: 12px; color: var(--muted); }
+.people-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 12px; padding: 16px 18px; max-height: 62vh; overflow: auto; }
+.person-card { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 8px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2); cursor: pointer; text-align: center; }
+.person-card:hover { border-color: var(--accent); }
+.person-card img { width: 76px; height: 76px; border-radius: 50%; object-fit: cover; border: 2px solid var(--surface); }
+.person-card b { font-size: 13px; color: var(--fg); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.person-card small { font-size: 11px; color: var(--muted); }
+.person-rename { font-size: 11px; color: var(--accent); background: none; border: none; cursor: pointer; padding: 2px 6px; }
+@media (max-width: 720px) { .places-grid { grid-template-columns: 1fr; } }
+
+.activity-now { margin-top: 8px; font-size: 12px; color: var(--ink-2, var(--fg)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
