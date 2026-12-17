@@ -23,7 +23,8 @@ OVERRIDES = os.path.join(WORK, "overrides.json")
 SCRIPTS = os.path.join(ROOT, "scripts")
 PY = sys.executable
 job = {"step": None, "running": False, "log": [], "code": None, "phase": None, "phases": [], "done": 0, "total": 0,
-       "started": None, "phase_started": None, "timings": {}}
+       "started": None, "phase_started": None, "timings": {}, "cancelled": False}
+_active_proc = None
 
 
 def has_jev_key():
@@ -101,15 +102,41 @@ def categories_fingerprint():
 
 def stream(cmd):
     """Run one script, keep its output for the log, and read PROGRESS lines."""
+    global _active_proc
+    if job.get("cancelled"):
+        return -1
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=ROOT)
-    for line in p.stdout:
-        line = line.rstrip()
-        m = re.match(r"PROGRESS (\d+) (\d+)", line)
-        if m:
-            job["done"], job["total"] = int(m.group(1)), int(m.group(2))
-        else:
-            job["log"].append(line)
-    return p.wait()
+    _active_proc = p
+    try:
+        for line in p.stdout:
+            line = line.rstrip()
+            m = re.match(r"PROGRESS (\d+) (\d+)", line)
+            if m:
+                job["done"], job["total"] = int(m.group(1)), int(m.group(2))
+            else:
+                job["log"].append(line)
+        return p.wait()
+    finally:
+        if _active_proc is p:
+            _active_proc = None
+
+
+def stop_job():
+    """Cancel the currently running job cleanly; cached labels/geocodes stay saved."""
+    global _active_proc
+    job["cancelled"] = True
+    p = _active_proc
+    if p and p.poll() is None:
+        try:
+            p.terminate()
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        except OSError:
+            pass
+    job["log"].append("Stopped by user (progress so far is saved).")
+    job.update(running=False, code=-1)
 
 
 def start_job(step, phases, body):
@@ -117,15 +144,17 @@ def start_job(step, phases, body):
         raise RuntimeError("Something is already running. Wait for it to finish.")
     now = time.time()
     job.update(step=step, running=True, log=[f"$ {step}"], code=None, phase=None, phases=phases, done=0, total=0,
-               started=now, phase_started=now, timings={})
+               started=now, phase_started=now, timings={}, cancelled=False)
     threading.Thread(target=body, daemon=True).start()
 
 
 def run_phase(name, cmd):
+    if job.get("cancelled"):
+        return -1
     job.update(phase=name, done=0, total=0, phase_started=time.time())
     code = stream([PY, "-u"] + cmd)
     job["timings"][name] = round(time.time() - job["phase_started"], 1)
-    return code
+    return -1 if job.get("cancelled") else code
 
 
 def sort_all(args):
@@ -400,6 +429,8 @@ class H(SimpleHTTPRequestHandler):
         try:
             if p == "/api/sort":
                 sort_all(body)
+            elif p == "/api/stop":
+                stop_job()
             elif p == "/api/run":
                 run_single(body.get("step"), body)
             elif p == "/api/peek":

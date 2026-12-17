@@ -566,8 +566,17 @@ async function pollRun() {
     if (landed >= items.length) celebrate();
   }
 }
+async function stopSorting() {
+  try {
+    S = await api("/api/stop", {});
+    toast("Stopped — finished progress is saved.");
+    renderPanel();
+  } catch (e) {}
+}
+
 function runCard() {
   const j = S.job || {};
+  const stopped = !j.running && j.code === -1;
   const failed = !j.running && j.code && j.code !== 0;
   const steps = (j.phases || []).map(p => {
     const idx = j.phases.indexOf(p), cur = j.phases.indexOf(j.phase);
@@ -581,13 +590,14 @@ function runCard() {
   const logBox = lines.length ? el("pre", { class: "log" }, lines.slice(-10).join("\n")) : null;
   if (logBox) setTimeout(() => { logBox.scrollTop = logBox.scrollHeight; }, 0);
   return el("div", { class: "run" },
-    el("div", { class: "run-h" }, el("b", {}, failed ? "Something went wrong" : NAMES[j.phase] || "Getting ready"),
+    el("div", { class: "run-h" }, el("b", {}, stopped ? "Sorting stopped" : failed ? "Something went wrong" : NAMES[j.phase] || "Getting ready"),
       el("span", { class: "num", id: "timer" }, counter)),
     el("div", { class: "pbar" }, el("i", { style: `width:${failed ? 100 : pct}%` })),
     el("ol", { class: "phases" }, steps),
     !failed && latest ? el("div", { class: "activity-now" }, latest) : null,
     logBox,
-    failed ? el("button", { class: "mx-btn small solid", onclick: startSorting }, "Try again") : null);
+    j.running ? el("button", { class: "mx-btn small", onclick: stopSorting }, icon("x"), "Stop sorting") : null,
+    failed ? el("button", { class: "mx-btn small solid", onclick: startSorting }, stopped ? "Resume sorting" : "Try again") : null);
 }
 function paintTimer() {
   const t = $("timer"); if (!t || !S.job || !S.job.started) return;
